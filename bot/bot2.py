@@ -4,9 +4,6 @@ import random
 import argparse
 import logging
 
-# 配置日志记录系统
-logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
-
 # 定义一些有趣的回应
 FUN_RESPONSES = [
     "你好，我是bot！",
@@ -14,8 +11,8 @@ FUN_RESPONSES = [
     "42是宇宙的终极答案。",
     "为什么我们在这里？这是一个好问题。",
     "Leo Messi",
-    "生活就像一盒巧克力，你永远不知道下一块是什么。"
-    "What can I say?"
+    "生活就像一盒巧克力，你永远不知道下一块是什么。",
+    "What can I say?",
     "噔→噔↑噔↘噔→，噔噔噔噔噔噔噔→噔↑噔↘噔→"
 ]
 
@@ -27,13 +24,13 @@ class IRCBot:
         self.nickname = nickname
         self.channel = channel
         self.socket = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        self.users = []
+        self.users = set()
 
     def connect(self):
         try:
             self.socket.connect((self.host, self.port))
-            self.socket.send(f"NICK {self.nickname}\r\n".encode('utf-8'))
-            self.socket.send(f"USER {self.nickname} 0 * :{self.nickname}\r\n".encode('utf-8'))
+            self.socket.sendall(f"NICK {self.nickname}\r\n".encode('utf-8'))
+            self.socket.sendall(f"USER {self.nickname} 0 * :{self.nickname}\r\n".encode('utf-8'))
             print(f"Connected to {self.host} as {self.nickname}")
         except socket.error as e:#socket error
             print(f"Failed to connect: {e}")
@@ -52,66 +49,90 @@ class IRCBot:
         print("Socket closed and cleaned up.")
 
     def listen(self):
-        while True:
-            try:
-                data = self.socket.recv(4096).decode('utf-8')
-                print(data)
-                self.handle_data(data)
-            except socket.error as e:
-                print(f"Failed to receive data: {e}")
-                break
+        # Decode complete lines so TCP reads may split both CRLF and UTF-8.
+        with self.socket.makefile("rb") as lines:
+            for raw in lines:
+                if raw.endswith(b"\n"):
+                    self.handle_data(raw.decode("utf-8", errors="replace"))
 
     def handle_data(self, data):
-        lines = data.split("\n")
-        for line in lines:
-            if line:
-                tokens = line.split()
-                command = tokens[0]
-                if command == "PING":
-                    self.socket.send(f"PONG {tokens[1]}\r\n".encode('utf-8'))
-                elif command == "PRIVMSG":
-                    self.handle_privmsg(tokens[2], " ".join(tokens[3:]))
+        for line in data.splitlines():
+            prefix = ""
+            if line.startswith(":"):
+                prefix, separator, line = line[1:].partition(" ")
+                if not separator:
+                    continue
+            sender = prefix.split("!", 1)[0]
+            parts, separator, text = line.partition(" :")
+            tokens = parts.split()
+            if not tokens:
+                continue
+            command = tokens[0].upper()
+            args = tokens[1:]
+            if command == "PING" and (separator or args):
+                self.send_line("PONG :" + (text if separator else args[-1]))
+            elif command == "353" and args and args[-1] == self.channel:
+                self.users.update(nick.lstrip("@+") for nick in text.split())
+            elif command == "JOIN" and sender and (text or (args and args[0])) == self.channel:
+                self.users.add(sender)
+            elif command == "QUIT" or (command == "PART" and args and args[0] == self.channel):
+                self.users.discard(sender)
+            elif command == "NICK" and sender in self.users and (text or args):
+                self.users.remove(sender)
+                self.users.add(text or args[0])
+            elif command == "PRIVMSG" and args and sender != self.nickname:
+                target = args[0]
+                if target == self.nickname:
+                    target = sender
+                elif target != self.channel:
+                    continue
+                message = text if separator else " ".join(args[1:])
+                if target and message:
+                    self.handle_privmsg(target, message)
+
+    def send_line(self, line):
+        self.socket.sendall((line + "\r\n").encode("utf-8"))
 
     def handle_privmsg(self, target, message):
         commands = {
             "!hello": "你好！欢迎来到频道。",
-            "!help": "我的功能包括：!hello, !slap, 和 !slap。",
-            "!slap": "打耳光"
+            "!help": "我的功能包括：!hello, !help 和 !slap [昵称]。",
         }
-        if message.startswith('!'):
-            command, *args = message[1:].split(' ', 1)
-            if command in commands:
-
-                self.socket.send(f"PRIVMSG {target} :{commands[command]}\r\n".encode('utf-8'))
-            elif command == "!slap":
-                self.handle_slap(target, args[0] if args else None)
-        else:
-
-            self.socket.send(f"PRIVMSG {target} :{random.choice(FUN_RESPONSES)}\r\n".encode('utf-8'))
+        if not message.startswith("!"):
+            self.send_line(f"PRIVMSG {target} :{random.choice(FUN_RESPONSES)}")
+            return
+        command, *args = message.split(maxsplit=1)
+        if command == "!slap":
+            self.handle_slap(target, args[0] if args else None)
+        elif command in commands:
+            self.send_line(f"PRIVMSG {target} :{commands[command]}")
 
     def handle_slap(self, target, user=None):
         if not user or user not in self.users:
             users = [nick for nick in self.users if nick != self.nickname and nick != target]
             if users:
                 victim = random.choice(users)
-                self.socket.send(f"PRIVMSG {target} :{self.nickname} 打了 {victim}！\r\n".encode('utf-8'))
+                self.socket.sendall(f"PRIVMSG {target} :{self.nickname} 打了 {victim}！\r\n".encode('utf-8'))
             else:
-                self.socket.send(f"PRIVMSG {target} :{self.nickname} 看了看周围，没有人可以打。\r\n".encode('utf-8'))
+                self.socket.sendall(f"PRIVMSG {target} :{self.nickname} 看了看周围，没有人可以打。\r\n".encode('utf-8'))
         else:
-            self.socket.send(f"PRIVMSG {target} :{self.nickname} 打了 {user} 一巴掌！\r\n".encode('utf-8'))
+            self.socket.sendall(f"PRIVMSG {target} :{self.nickname} 打了 {user} 一巴掌！\r\n".encode('utf-8'))
 
     def join_channel(self):
-        self.socket.send(f"JOIN {self.channel}\r\n".encode('utf-8'))
+        self.socket.sendall(f"JOIN {self.channel}\r\n".encode('utf-8'))
         print(f"Joined channel {self.channel}")
 
     def run(self):
         self.connect()
-        self.join_channel()
-        self.listen()
+        try:
+            self.join_channel()
+            self.listen()
+        finally:
+            self.cleanup()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="IRC Bot")
-    parser.add_argument("--host", default="fe80::6d7:897c:c586:1fd4%8", help="Server host")
+    parser.add_argument("--host", default="::1", help="Server host")
     parser.add_argument("--port", default=6667, type=int, help="Server port")
     parser.add_argument("--name", default="SuperBot", help="Nickname")
     parser.add_argument("--channel", default="#hello", help="Channel to join")
@@ -119,27 +140,3 @@ if __name__ == "__main__":
 
     bot = IRCBot(args.host, args.port, args.name, args.channel)
     bot.run()
-
-# 代码说明：
-# 初始化和连接：
-#
-# IRCBot 类初始化时，设置服务器地址、端口、昵称和频道。
-# connect 方法用于连接到服务器并发送 NICK 和 USER 命令。
-# listen 方法不断接收服务器发送的数据并处理。
-# 数据处理：
-#
-# handle_data 方法处理接收到的数据，包括 PING 响应和 PRIVMSG 命令。
-# handle_privmsg 方法处理私聊消息，包括 "!hello" 和 "!slap" 命令。
-# handle_slap 方法处理 "!slap" 命令
-# 加入频道：
-#
-# join_channel 方法用于加入指定的频道。
-# 运行：
-#
-# run 启动机器人，连接服务器，加入频道并开始监听。
-# 命令行参数：
-#
-# 使用 argparse 处理命令行参数，包括服务器地址、端口、昵称和频道。
-# 运行环境：
-# 确保在 Windows 虚拟机中运行此 Python 脚本，并连接到 Ubuntu 虚拟机上的 IRC 服务器。
-# 使用 IPv6 地址进行连接。

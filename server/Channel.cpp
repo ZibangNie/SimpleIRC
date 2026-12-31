@@ -5,7 +5,7 @@ Channel::Channel(const std::string& channel_name) : name(channel_name) {}
 void Channel::broadcast(const std::string& message, Client* sender) {
     for (auto client : clients) {
         if (client != sender) {
-            client->sendmessage(message);
+            client->sendMessage(message);
         }
     }
 }

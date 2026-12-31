@@ -30,9 +30,10 @@ void IRCServer::start() {
 
     while (true) {
         prepareSelect();
-        int activity = select(max_sd + 1, &readfds, NULL, NULL, NULL);
+        int activity = select(max_sd + 1, &readfds, &writefds, NULL, NULL);
 
-        if (activity < 0 && errno != EINTR) {
+        if (activity < 0) {
+            if (errno == EINTR) continue;
             perror("select error");
             break;
         }
@@ -64,7 +65,7 @@ void IRCServer::setupServerSocket() {
             continue;
         }
 
-        // Allow both IPv4 and IPv6
+        // The example server accepts IPv6 connections only.
         if (p->ai_family == AF_INET6) {
             if (setsockopt(server_fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(int)) == -1) {
                 perror("setsockopt");
@@ -103,13 +104,15 @@ void IRCServer::setupServerSocket() {
 
 void IRCServer::prepareSelect() {
     FD_ZERO(&readfds);
+    FD_ZERO(&writefds);
     FD_SET(server_fd, &readfds);
     max_sd = server_fd;
 
     for (auto client : clients) {
         int sd = client->fd;
-        if (sd > 0) {
+        if (sd >= 0) {
             FD_SET(sd, &readfds);
+            if (client->messages.hasOutput()) FD_SET(sd, &writefds);
         }
         if (sd > max_sd) {
             max_sd = sd;
@@ -125,6 +128,11 @@ void IRCServer::handleNewConnections() {
         int new_socket = accept(server_fd, (struct sockaddr *)&remoteaddr, &addrlen);
         if (new_socket == -1) {
             perror("accept");
+            return;
+        }
+
+        if (new_socket >= FD_SETSIZE) {
+            close(new_socket);
             return;
         }
 
@@ -155,36 +163,24 @@ void IRCServer::handleNewConnections() {
 }
 
 void IRCServer::handleClientMessages() {
-    char buffer[BUFFER_SIZE + 1];
+    char buffer[BUFFER_SIZE];
 
     for (auto it = clients.begin(); it != clients.end();) {
         Client* client = *it;
         int sd = client->fd;
 
-        if (FD_ISSET(sd, &readfds)) {
-            int valread = recv(sd, buffer, BUFFER_SIZE, 0);
-
-            if (valread <= 0) {
-                // Client disconnected or error
-                std::cout << "Client disconnected, fd: " << sd << std::endl;
+        if (FD_ISSET(sd, &writefds)) client->flushMessages();
+        if (!client->disconnecting && FD_ISSET(sd, &readfds)) {
+            const ssize_t count = recv(sd, buffer, BUFFER_SIZE, MSG_DONTWAIT);
+            if (count > 0) {
+                const bool valid = client->messages.receive(
+                    std::string_view(buffer, static_cast<std::size_t>(count)),
+                    [&](const std::string& line) {
+                        if (!client->disconnecting) processCommand(client, line);
+                    });
+                if (!valid) client->disconnecting = true;
+            } else if (count == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
                 client->disconnecting = true;
-            } else {
-                buffer[valread] = '\0';
-                std::string data(buffer);
-
-                // Handle multiple commands separated by \r\n
-                size_t pos = 0;
-                std::string delimiter = "\r\n";
-                while ((pos = data.find(delimiter)) != std::string::npos) {
-                    std::string line = data.substr(0, pos);
-                    data.erase(0, pos + delimiter.length());
-                    processCommand(client, line);
-
-                    if (client->disconnecting) {
-                        // Client marked for disconnection
-                        break;
-                    }
-                }
             }
         }
 
@@ -192,6 +188,10 @@ void IRCServer::handleClientMessages() {
             // Remove client from all channels
             for (auto it_channel = channels.begin(); it_channel != channels.end();) {
                 Channel* channel = it_channel->second;
+                if (!channel->clients.count(client)) {
+                    ++it_channel;
+                    continue;
+                }
                 channel->removeClient(client);
 
                 // Notify other channel members

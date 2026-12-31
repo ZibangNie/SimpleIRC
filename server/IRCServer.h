@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include "Client.h"
 #include "Channel.h"
 
@@ -18,6 +19,7 @@ private:
     std::map<std::string, Channel*> channels;
 
     fd_set readfds;
+    fd_set writefds;
     int max_sd;
 
     void setupServerSocket();

@@ -2,14 +2,11 @@
 
 A small IRC server written in C++ for Linux. Connect two clients over IPv6, join a channel, then compare a group message with a private reply. A single `select()` loop handles the listener and all connected clients.
 
-[Build](#build) · [Two-client demo](#two-client-demo) · [Message routing](#message-routing) · [Supported commands](#supported-commands) · [Troubleshooting](#troubleshooting)
+[Build](#build) · [Two-client demo](#two-client-demo) · [Message routing](#message-routing) · [Supported commands](#supported-commands) · [Bot demo](#bot-demo) · [Offline tests](#offline-tests) · [Troubleshooting](#troubleshooting)
 
 ## Build
 
 You need a C++17 compiler, POSIX sockets and IPv6. The sample client below uses only the Python 3 standard library.
-
-> [!IMPORTANT]
-> The current source has a case mismatch in [Channel.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Channel.cpp#L8). Before building, change `client->sendmessage(message)` to `client->sendMessage(message)` in your working copy. The declaration in [Client.h](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Client.h) uses an uppercase **M**.
 
 From the repository root, build a fresh executable and start the server in an isolated development environment.
 
@@ -72,7 +69,7 @@ flowchart LR
     T -->|"nickname"| D["One connected client"]
 ```
 
-[IRCServer.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/IRCServer.cpp#L476-L525) checks channel membership or looks up the destination by nickname. [Channel.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Channel.cpp) tracks the members and skips the sender during message broadcast. [Client.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Client.cpp) writes replies to each socket.
+[IRCServer.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/IRCServer.cpp#L476-L525) checks channel membership or looks up the destination by nickname. [Channel.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Channel.cpp) tracks the members and skips the sender during message broadcast. [Client.cpp](https://github.com/ZibangNie/SimpleIRC/blob/main/server/Client.cpp) queues replies for writable sockets. Each client has a separate [message buffer](https://github.com/ZibangNie/SimpleIRC/blob/main/server/MessageBuffer.h). It keeps unfinished lines across reads and resumes partial writes without resending their prefix. A connection closes if an incoming line exceeds 512 bytes including CRLF, or if more than 64 KiB of replies would be queued.
 
 ## Supported commands
 
@@ -88,13 +85,34 @@ Send uppercase commands with a carriage return and a line feed (`\r\n`) at the e
 | `PING` | `PING :hello` | Request a `PONG` reply. |
 | `QUIT` | `QUIT :Goodbye` | End the session. |
 
+## Bot demo
+
+While the server is running, start the [second Python bot](https://github.com/ZibangNie/SimpleIRC/blob/main/bot/bot2.py) in another terminal.
+
+```sh
+python3 bot/bot2.py --host ::1 --name SuperBot --channel '#demo'
+```
+
+From a registered client in `#demo`, send `PRIVMSG #demo :!hello` for a channel greeting. Send `PRIVMSG SuperBot :!help` for a private reply. The bot also accepts `!slap nickname` and uses the channel member list to choose a target.
+
+## Offline tests
+
+These checks use an in-memory writer and a mocked Python socket. They do not start the server.
+
+```sh
+g++ -std=c++17 -Wall -Wextra tests/message_buffer.cpp -o buffer_test
+./buffer_test
+python3 -m unittest discover -s tests -v
+```
+
+The C++ test checks every split position in a two-command stream, interleaved clients, queue limits and retrying partial writes. The Python tests check channel and private messages, membership, ping replies and end of input.
+
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| The compiler cannot find `sendmessage`. | Apply the capitalization correction above before building. |
 | Connecting to `127.0.0.1` fails. | Use `::1`. [The listener](https://github.com/ZibangNie/SimpleIRC/blob/main/server/IRCServer.cpp#L43-L83) enables IPv6-only mode. |
 | A client receives `421`. | The server implements the commands above. Some full IRC clients negotiate extra capabilities. |
-| The demo times out. | Confirm both clients use the same channel and each command ends in `\r\n`. The current receiver can discard a partial line split across reads. |
+| The demo times out. | Confirm both clients use the same channel and each command ends in `\r\n`. Wait for reply `366` before sending messages to the channel. |
 
-The `client/` directory is a placeholder. The [Python bots](https://github.com/ZibangNie/SimpleIRC/tree/main/bot) are experiments. The second bot's parser can miss prefixed messages from this server, so the two-client example above is the simplest way to trace delivery.
+The `client/` directory is a placeholder. Use the Python demo or an IPv6-capable IRC client to interact with the server.
